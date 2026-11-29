@@ -9,15 +9,19 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jakekeeys/givforecast/internal/chargewindow"
 	"github.com/jakekeeys/givforecast/internal/givenergy"
 	"github.com/jakekeeys/givforecast/internal/solcast"
 )
 
 type Config struct {
-	StorageCapacityKwh      float64
-	InverterEfficiency      float64
+	StorageCapacityKwh float64
+	InverterEfficiency float64
+	// ACChargeStart and ACChargeEnd are wall-clock times (only hour and minute
+	// count) in ChargeWindowLocation. The window may cross midnight.
 	ACChargeStart           time.Time
 	ACChargeEnd             time.Time
+	ChargeWindowLocation    string
 	BatteryLowerReserve     float64
 	MaxChargeKw             float64
 	MaxDischargeKw          float64
@@ -33,6 +37,17 @@ func WithConfig(c *Config) Option {
 }
 
 type Option func(p *Forecaster)
+
+// WithChargeWindow sets the cheap-rate charge window the forecast plans around.
+func WithChargeWindow(w chargewindow.Window) Option {
+	return func(p *Forecaster) {
+		start, _ := time.Parse("15:04", w.StartClock())
+		end, _ := time.Parse("15:04", w.EndClock())
+		p.config.ACChargeStart = start
+		p.config.ACChargeEnd = end
+		p.config.ChargeWindowLocation = w.Location().String()
+	}
+}
 
 type Forecaster struct {
 	sc     *solcast.Client
@@ -54,9 +69,10 @@ func New(sc *solcast.Client, gec *givenergy.Client, opts ...Option) *Forecaster 
 			InverterEfficiency:      0.965,         // todo consume from ge cloud
 			ACChargeStart:           acChargeStart, // todo consume from ge cloud (BatteryData/All)
 			ACChargeEnd:             acChargeEnd,   // todo consume from ge cloud (BatteryData/All)
-			BatteryLowerReserve:     4.0,           // todo consume from ge cloud (BatteryData/All)
-			MaxChargeKw:             3.0,           // todo consume from ge cloud
-			MaxDischargeKw:          3.0,           // todo consume from ge cloud
+			ChargeWindowLocation:    "UTC",
+			BatteryLowerReserve:     4.0, // todo consume from ge cloud (BatteryData/All)
+			MaxChargeKw:             3.0, // todo consume from ge cloud
+			MaxDischargeKw:          3.0, // todo consume from ge cloud
 			BatteryUpperReserve:     100.0,
 			AutomaticTargetsEnabled: true,
 		},
@@ -163,6 +179,15 @@ type Forecast struct {
 	SOC            float64
 }
 
+// ChargeWindow returns the configured charge window.
+func (f *Forecaster) ChargeWindow() (chargewindow.Window, error) {
+	loc, err := time.LoadLocation(f.config.ChargeWindowLocation)
+	if err != nil {
+		return chargewindow.Window{}, fmt.Errorf("charge window location: %w", err)
+	}
+	return chargewindow.New(f.config.ACChargeStart.Hour(), f.config.ACChargeStart.Minute(), f.config.ACChargeEnd.Hour(), f.config.ACChargeEnd.Minute(), loc)
+}
+
 func (f *Forecaster) GetConfig() *Config {
 	return f.config
 }
@@ -176,27 +201,20 @@ func (f *Forecaster) SetConfig(c Config) {
 }
 
 func (f *Forecaster) ForecastNow(t time.Time) (*Forecast, error) {
-	chargingPeriodStart := time.Date(t.Year(), t.Month(), t.Day(), f.config.ACChargeStart.Hour(), f.config.ACChargeStart.Minute(), 0, 0, time.UTC)
-	chargingPeriodEnd := time.Date(t.Year(), t.Month(), t.Day(), f.config.ACChargeEnd.Hour(), f.config.ACChargeEnd.Minute(), 0, 0, time.UTC)
-
-	// if it's after midnight,
-	// and it's before the charging period
-	// we actually want yesterday's forecast
-	// this again assumes the charging period occurs during the early hours of the morning
-	ft := t
-	if t.Hour() >= 0 && t.Before(chargingPeriodStart) {
-		ft = ft.AddDate(0, 0, -1)
-	}
-
-	fc, err := f.Forecast(ft)
+	w, err := f.ChargeWindow()
 	if err != nil {
 		return nil, err
 	}
 
-	// if we're within the charging period
-	if t.After(chargingPeriodStart) && t.Before(chargingPeriodEnd) {
+	// within the charging period, report the charge target for the day the charge is for
+	if w.Contains(t) {
+		fc, err := f.Forecast(w.TargetDay(t))
+		if err != nil {
+			return nil, err
+		}
+
 		return &Forecast{
-			PeriodEnd:      chargingPeriodEnd,
+			PeriodEnd:      w.NextEnd(t).Local(),
 			ProductionKwh:  0,
 			ConsumptionKwh: 0,
 			ChargeKwh:      0,
@@ -207,6 +225,14 @@ func (f *Forecaster) ForecastNow(t time.Time) (*Forecast, error) {
 			DischargeW:     0,
 			SOC:            fc.RecommendedChargeTarget,
 		}, nil
+	}
+
+	// otherwise we're in the discharge period that follows the most recent charge,
+	// which belongs to the day that charge ended on (yesterday's, after midnight
+	// with a window that starts after midnight)
+	fc, err := f.Forecast(w.CurrentDay(t))
+	if err != nil {
+		return nil, err
 	}
 
 	for _, forecast := range fc.Forecasts {
@@ -295,10 +321,18 @@ func (f *Forecaster) simulate(t time.Time, storageDayStartKwh float64) (*Simulat
 		//}
 	}
 
+	w, err := f.ChargeWindow()
+	if err != nil {
+		return nil, err
+	}
+
 	t = time.Date(t.Local().Year(), t.Local().Month(), t.Local().Day(), 0, 0, 0, 0, time.Local)
-	dischargingPeriodStart := time.Date(t.Year(), t.Month(), t.Day(), f.config.ACChargeEnd.Hour(), 30, 0, 0, time.UTC) // minute hardcoded to avoid initial 5m period caused by charge window offsets
-	// This will only work if the charging period starts after midnight as we're assuming this and setting the date to tomorrow
-	dischargingPeriodEnd := time.Date(t.Year(), t.Month(), t.Day()+1, f.config.ACChargeStart.Hour(), 30, 0, 0, time.UTC) // minute hardcoded to avoid initial 5m period caused by charge window offsets
+	// Solcast periods are half-hourly: round inwards to whole periods to skip
+	// the partial ones caused by the few minutes' offset of the charge slot
+	// from the tariff window, e.g. 23:05-05:55 simulates 06:00-23:00.
+	dischargingPeriodStart, dischargingPeriodEnd := w.DischargePeriod(t)
+	dischargingPeriodStart = ceilHalfHour(dischargingPeriodStart)
+	dischargingPeriodEnd = dischargingPeriodEnd.Truncate(30 * time.Minute)
 	storageReserveKwh := (f.config.BatteryLowerReserve / 100) * f.config.StorageCapacityKwh
 
 	var dayProductionKwh, dayConsumptionKwh, dayDischargeKwh, dayChargeKwh, dayStorageKwh, dayStorageMaxKwh, consumptionBeforeSelfSufficientKwh float64
@@ -383,4 +417,12 @@ func (f *Forecaster) simulate(t time.Time, storageDayStartKwh float64) (*Simulat
 		DayStorageMaxKwh:                   dayStorageMaxKwh,
 		ConsumptionBeforeSelfSufficientKwh: consumptionBeforeSelfSufficientKwh,
 	}, nil
+}
+
+func ceilHalfHour(t time.Time) time.Time {
+	r := t.Truncate(30 * time.Minute)
+	if r.Before(t) {
+		r = r.Add(30 * time.Minute)
+	}
+	return r
 }
