@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jakekeeys/givforecast/internal/assist"
+	"github.com/jakekeeys/givforecast/internal/chargewindow"
 )
 
 const (
@@ -27,7 +28,10 @@ type Supervisor struct {
 }
 
 type Config struct {
-	PollInterval                   time.Duration
+	PollInterval time.Duration
+	// ChargeWindow is when the supervisor manages charging; it should match
+	// the charge period option values below.
+	ChargeWindow                   chargewindow.Window
 	HAChargePeriodStartOptionValue string
 	HAChargePeriodEndOptionValue   string
 }
@@ -47,24 +51,24 @@ func (s *Supervisor) Start() {
 		// init charge opts
 		err := s.hac.SetSelectOption(HA_CHARGE_PERIOD_END_ENTITY_ID, s.cfg.HAChargePeriodEndOptionValue)
 		if err != nil {
-			s.logger.Error("failed to set charge period end option", err)
+			s.logger.Error("failed to set charge period end option", "err", err)
 		}
 		err = s.hac.SetSelectOption(HA_CHARGE_PERIOD_START_ENTITY_ID, s.cfg.HAChargePeriodStartOptionValue)
 		if err != nil {
-			s.logger.Error("failed to set charge period start option", err)
+			s.logger.Error("failed to set charge period start option", "err", err)
 		}
 
-		s.logger.Info("starting supervisor")
+		s.logger.Info("starting supervisor", "chargeWindow", s.cfg.ChargeWindow.String())
 		err = s.poll()
 		if err != nil {
-			s.logger.Error("failed to poll", err)
+			s.logger.Error("failed to poll", "err", err)
 		}
 		for {
 			select {
 			case <-time.After(s.cfg.PollInterval):
 				err := s.poll()
 				if err != nil {
-					s.logger.Error("failed to poll", err)
+					s.logger.Error("failed to poll", "err", err)
 				}
 			case <-s.ctx.Done():
 				return
@@ -74,11 +78,7 @@ func (s *Supervisor) Start() {
 }
 
 func (s *Supervisor) poll() error {
-	now := time.Now().UTC()
-	chargingPeriodStart := time.Date(now.Year(), now.Month(), now.Day(), 1, 30, 0, 0, time.UTC)
-	chargingPeriodEnd := time.Date(now.Year(), now.Month(), now.Day(), 8, 30, 0, 0, time.UTC)
-
-	if now.Before(chargingPeriodStart) || now.After(chargingPeriodEnd) {
+	if !s.cfg.ChargeWindow.Contains(time.Now()) {
 		s.logger.Debug("not in charging period")
 		return nil
 	}

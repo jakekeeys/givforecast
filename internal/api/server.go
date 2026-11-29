@@ -55,9 +55,14 @@ func (s *Server) UpdateChargeTarget() error {
 	//	return err
 	//}
 
-	now := time.Now().UTC()
-	d := time.Date(now.Local().Year(), now.Local().Month(), now.Local().Day(), 0, 0, 0, 0, time.Local)
-	s.logger.Info("forecasting date", "date", d.String())
+	// forecast the day the next (or current) charge is for: tomorrow once a
+	// window that starts before midnight is near, today after midnight
+	w, err := s.f.ChargeWindow()
+	if err != nil {
+		return err
+	}
+	d := w.TargetDay(time.Now())
+	s.logger.Info("forecasting date", "date", d.String(), "chargeWindow", w.String())
 	forecast, err := s.f.Forecast(d)
 	if err != nil {
 		return err
