@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jakekeeys/givforecast/internal/api"
 	"github.com/jakekeeys/givforecast/internal/assist"
+	"github.com/jakekeeys/givforecast/internal/chargewindow"
 	"github.com/jakekeeys/givforecast/internal/forecaster"
 	"github.com/jakekeeys/givforecast/internal/givenergy"
 	"github.com/jakekeeys/givforecast/internal/givtcp"
@@ -52,9 +53,25 @@ func main() {
 		time.Local = loc
 	}
 
+	// The charge window defaults to the old Economy 7 00:35-07:25 UTC. When the
+	// EMS charge slot times are set they define it, as local wall-clock times,
+	// which may cross midnight (e.g. EDF GoElectric 23:05-05:55).
+	cw, err := chargewindow.New(0, 35, 7, 25, time.UTC)
+	if err != nil {
+		panic(err)
+	}
+	if os.Getenv("HA_CHARGE_PERIOD_START_OPTION_VALUE") != "" || os.Getenv("HA_CHARGE_PERIOD_END_OPTION_VALUE") != "" {
+		cw, err = chargewindow.Parse(os.Getenv("HA_CHARGE_PERIOD_START_OPTION_VALUE"), os.Getenv("HA_CHARGE_PERIOD_END_OPTION_VALUE"), time.Local)
+		if err != nil {
+			panic(err)
+		}
+	}
+	slog.Info("charge window", "window", cw.String())
+
 	hac := assist.New(context.Background(), http.DefaultClient, os.Getenv("HA_TOKEN"), os.Getenv("HA_URL"))
 	supervisor, err := supervisor.New(supervisor.Config{
 		PollInterval:                   60 * time.Second,
+		ChargeWindow:                   cw,
 		HAChargePeriodStartOptionValue: os.Getenv("HA_CHARGE_PERIOD_START_OPTION_VALUE"),
 		HAChargePeriodEndOptionValue:   os.Getenv("HA_CHARGE_PERIOD_END_OPTION_VALUE"),
 	}, context.Background(), hac)
@@ -65,7 +82,7 @@ func main() {
 
 	sc := solcast.NewClient(os.Getenv("SOLCAST_API_KEY"), os.Getenv("SOLCAST_RESOURCE_ID"), os.Getenv("CACHE_DIR"))
 	gec := givenergy.NewClient(strings.Split(os.Getenv("GIVENERGY_SERIALS"), ","), os.Getenv("GIVENERGY_API_KEY"), os.Getenv("GIVENERGY_EMS") == "true")
-	f := forecaster.New(sc, gec)
+	f := forecaster.New(sc, gec, forecaster.WithChargeWindow(cw))
 	gtcpc := givtcp.NewClient()
 	s := api.NewServer(f, sc, gtcpc, gec, hac)
 
@@ -95,6 +112,8 @@ func main() {
 
 	// todo post actual measurements production measurement from ge to solcast
 
+	// UPDATE_TARGET_CRON is in UTC unless it starts with CRON_TZ=, e.g.
+	// "CRON_TZ=Europe/London 15 22,23,0-4 * * *" for a window from 23:05 local.
 	c := cron.New(cron.WithLocation(time.UTC))
 
 	uc := os.Getenv("UPDATE_TARGET_CRON")

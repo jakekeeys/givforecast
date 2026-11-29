@@ -1,5 +1,5 @@
 name: givforecast
-version: "1.0.0"
+version: "1.1.0"
 slug: givforecast
 description: Solcast-driven charge targets for GivEnergy batteries
 url: https://github.com/jakekeeys/givforecast
@@ -17,8 +17,8 @@ environment:
 options:
   TZ_LOCATION: Europe/London
   HA_URL: http://homeassistant:8123
-  HA_CHARGE_PERIOD_START_OPTION_VALUE: "00:35:00"
-  HA_CHARGE_PERIOD_END_OPTION_VALUE: "07:25:00"
+  HA_CHARGE_PERIOD_START_OPTION_VALUE: "23:05:00"
+  HA_CHARGE_PERIOD_END_OPTION_VALUE: "05:55:00"
   GIVENERGY_EMS: "true"
   BATTERY_UPPER_RESERVE: "100.0"
   BATTERY_LOWER_RESERVE: "10.0"
@@ -26,7 +26,7 @@ options:
   STORAGE_CAPACITY_KWH: "49.2"
   MAX_CHARGE_KW: "9.0"
   MAX_DISCHARGE_KW: "9.0"
-  UPDATE_TARGET_CRON: "15 0,1,2,3,4,5,6 * * *"
+  UPDATE_TARGET_CRON: "CRON_TZ=Europe/London 15 22,23,0,1,2,3,4 * * *"
 schema:
   TZ_LOCATION: str
   HA_URL: url
