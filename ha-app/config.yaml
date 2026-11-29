@@ -1,5 +1,5 @@
 name: givforecast
-version: "1.1.0"
+version: "1.2.0"
 slug: givforecast
 description: Solcast-driven charge targets for GivEnergy batteries
 url: https://github.com/jakekeeys/givforecast

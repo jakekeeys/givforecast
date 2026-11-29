@@ -176,3 +176,31 @@ func TestCronTZSpec(t *testing.T) {
 		}
 	}
 }
+
+func TestEMSSlots(t *testing.T) {
+	loc, _ := time.LoadLocation("Europe/London")
+	cases := []struct {
+		start, end string
+		want       []Slot
+	}{
+		{"23:05", "05:55", []Slot{{"00:00:00", "05:55:00"}, {"23:05:00", "23:59:00"}}},
+		{"00:35", "07:25", []Slot{{"00:35:00", "07:25:00"}}},
+		{"23:00", "00:00", []Slot{{"23:00:00", "23:59:00"}}},
+		{"23:59", "05:00", []Slot{{"00:00:00", "05:00:00"}}},
+	}
+	for _, c := range cases {
+		w, err := Parse(c.start, c.end, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := w.EMSSlots()
+		if len(got) != len(c.want) {
+			t.Fatalf("%s-%s: got %v, want %v", c.start, c.end, got, c.want)
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Fatalf("%s-%s: got %v, want %v", c.start, c.end, got, c.want)
+			}
+		}
+	}
+}
