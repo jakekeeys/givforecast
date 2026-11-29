@@ -139,3 +139,30 @@ func midnightLocal(t time.Time) time.Time {
 	y, m, d := t.In(time.Local).Date()
 	return time.Date(y, m, d, 0, 0, 0, 0, time.Local)
 }
+
+// Slot is one EMS charge slot as HH:MM:SS option values.
+type Slot struct {
+	Start string
+	End   string
+}
+
+// EMSSlots returns the EMS charge slots that make up the window. The EMS
+// ignores a slot that crosses midnight, so such a window is split into an
+// after-midnight slot (00:00-end) first and an evening slot (start-23:59)
+// second. The one-minute gap at 23:59 is unavoidable: 24:00 is not a valid
+// slot end.
+func (w Window) EMSSlots() []Slot {
+	clk := func(m int) string { return fmt.Sprintf("%02d:%02d:00", m/60, m%60) }
+	const lastMin = 23*60 + 59
+	if !w.CrossesMidnight() {
+		return []Slot{{Start: clk(w.startMin), End: clk(w.endMin)}}
+	}
+	var slots []Slot
+	if w.endMin > 0 {
+		slots = append(slots, Slot{Start: clk(0), End: clk(w.endMin)})
+	}
+	if w.startMin < lastMin {
+		slots = append(slots, Slot{Start: clk(w.startMin), End: clk(lastMin)})
+	}
+	return slots
+}

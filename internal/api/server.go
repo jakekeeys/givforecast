@@ -17,8 +17,6 @@ import (
 const (
 	dateFormat = "2006-01-02"
 	timeFormat = "2006-01-02T15:04"
-
-	HA_CHARGE_TARGET_ENTITY_ID = "number.givtcp_ems2503039_ems_charge_target_soc_1"
 )
 
 type Server struct {
@@ -28,9 +26,12 @@ type Server struct {
 	gec    *givenergy.Client
 	hac    *assist.Client
 	logger *slog.Logger
+	// targetEntities are the charge target SOC entities of every EMS charge
+	// slot in the window; all get the same target.
+	targetEntities []string
 }
 
-func NewServer(f *forecaster.Forecaster, sc *solcast.Client, gtcpc *givtcp.Client, gec *givenergy.Client, hac *assist.Client) *Server {
+func NewServer(f *forecaster.Forecaster, sc *solcast.Client, gtcpc *givtcp.Client, gec *givenergy.Client, hac *assist.Client, targetEntities []string) *Server {
 	logger := slog.Default().With("component", "api.Server")
 	return &Server{
 		f:      f,
@@ -39,6 +40,8 @@ func NewServer(f *forecaster.Forecaster, sc *solcast.Client, gtcpc *givtcp.Clien
 		gec:    gec,
 		hac:    hac,
 		logger: logger,
+
+		targetEntities: targetEntities,
 	}
 }
 
@@ -73,20 +76,12 @@ func (s *Server) UpdateChargeTarget() error {
 	// todo make this an interface supported by either givtcp or gecloud
 
 	if s.f.GetConfig().AutomaticTargetsEnabled {
-		state, err := s.hac.GetState(HA_CHARGE_TARGET_ENTITY_ID)
+		changed, err := s.setChargeTarget(t)
 		if err != nil {
 			return err
 		}
-
-		if state.State == strconv.Itoa(t) {
+		if !changed {
 			s.logger.Info("charge target is already set to the desired value")
-			return nil
-		}
-
-		s.logger.Info("setting charge target", "target", t)
-		err = s.hac.SetNumberValue(HA_CHARGE_TARGET_ENTITY_ID, strconv.Itoa(t))
-		if err != nil {
-			return err
 		}
 
 		// maxRetries := 10
@@ -156,6 +151,28 @@ func (s *Server) UpdateChargeTarget() error {
 //
 //	return nil
 //}
+
+// setChargeTarget writes target to every slot's charge target entity that
+// differs from it, and reports whether any changed.
+func (s *Server) setChargeTarget(target int) (bool, error) {
+	changed := false
+	v := strconv.Itoa(target)
+	for _, id := range s.targetEntities {
+		state, err := s.hac.GetState(id)
+		if err != nil {
+			return changed, err
+		}
+		if cur, err := strconv.ParseFloat(state.State, 64); err == nil && int(cur) == target {
+			continue
+		}
+		s.logger.Info("setting charge target", "entity", id, "target", target)
+		if err := s.hac.SetNumberValue(id, v); err != nil {
+			return changed, err
+		}
+		changed = true
+	}
+	return changed, nil
+}
 
 func roundUpTime(t time.Time, roundOn time.Duration) time.Time {
 	t = t.Round(roundOn)

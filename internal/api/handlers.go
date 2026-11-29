@@ -68,21 +68,13 @@ func (s *Server) SetChargeTargetHandler(c *gin.Context) {
 		return
 	}
 
-	state, err := s.hac.GetState(HA_CHARGE_TARGET_ENTITY_ID)
+	changed, err := s.setChargeTarget(ctr.ChargeToPercent)
 	if err != nil {
 		c.String(http.StatusInternalServerError, err.Error())
 		return
 	}
-
-	if state.State == strconv.Itoa(ctr.ChargeToPercent) {
+	if !changed {
 		c.String(http.StatusOK, "charge target is already set to the desired value")
-		return
-	}
-
-	s.logger.Info("setting charge target", "target", ctr.ChargeToPercent)
-	err = s.hac.SetNumberValue(HA_CHARGE_TARGET_ENTITY_ID, strconv.Itoa(ctr.ChargeToPercent))
-	if err != nil {
-		c.String(http.StatusInternalServerError, err.Error())
 		return
 	}
 
