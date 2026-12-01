@@ -146,6 +146,11 @@ func (c *Client) doRequest(r *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("%s %s: HTTP %d: %s", r.Method, r.URL.Path, resp.StatusCode, body)
+	}
 
 	return resp, nil
 }

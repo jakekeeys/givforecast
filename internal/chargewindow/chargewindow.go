@@ -39,6 +39,9 @@ func New(startHour, startMinute, endHour, endMinute int, loc *time.Location) (Wi
 	return w, nil
 }
 
+// ClockMinutes reads an HH:MM or HH:MM:SS clock time as minutes after midnight.
+func ClockMinutes(v string) (int, error) { return parseClock(v) }
+
 func parseClock(v string) (int, error) {
 	v = strings.TrimSpace(v)
 	for _, layout := range []string{"15:04:05", "15:04"} {
